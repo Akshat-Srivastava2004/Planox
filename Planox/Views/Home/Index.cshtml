@@ -1,0 +1,213 @@
+﻿@{
+    ViewBag.Title = "My Calendar";
+    var eventsJson = (ViewData["Events"] ?? "[]").ToString();
+    var resourcesJson = (ViewData["Resources"] ?? "[]").ToString();
+}
+
+<style>
+    .calendar-shell {
+        max-width: 1200px;
+        margin: 1.5rem auto
+    }
+
+    .calendar-card {
+        background: #fff;
+        border-radius: 16px;
+        box-shadow: 0 10px 30px rgba(0,0,0,.08);
+        padding: 1rem
+    }
+
+    .page-title {
+        font-weight: 800;
+        font-size: clamp(1.6rem,2.5vw,3rem)
+    }
+</style>
+
+<div class="calendar-shell">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <h1 class="page-title m-0">Welcome To The Calendar App!</h1>
+        <div class="d-flex gap-2">
+            <a class="btn btn-outline-primary" href="/MyCalendar">My Calendar</a>
+            <a class="btn btn-outline-secondary" href="/Event">Events</a>
+            <a class="btn btn-outline-secondary" href="/Location">Locations</a>
+        </div>
+    </div>
+
+    <!-- Filters -->
+    <div class="calendar-card mb-3">
+        <div class="row g-2 align-items-center">
+            <div class="col-12 col-md-5">
+                <input id="searchBox" class="form-control" type="search"
+                       placeholder="Search events by title or description…">
+            </div>
+            <div class="col-8 col-md-4">
+                <select id="filterResource" class="form-select">
+                    <option value="">All locations/resources</option>
+                </select>
+            </div>
+            <div class="col-4 col-md-3 d-flex align-items-center gap-2">
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="showWeekends" checked>
+                    <label class="form-check-label" for="showWeekends">Show weekends</label>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Upcoming Events Panel -->
+    <div class="calendar-card mb-3">
+        <h3 class="h5 mb-3">📅 Upcoming Events</h3>
+        <ul class="list-group list-group-flush" id="upcomingEvents">
+            <!-- Populated by JS -->
+        </ul>
+    </div>
+
+    <!-- Calendar -->
+    <div class="calendar-card mb-4">
+        <div id="calendar"></div>
+    </div>
+</div>
+
+
+@section scripts {
+    <script>
+        (function () {
+            // ----- Deserialize server-provided data into JS variables -----
+            // Using Html.Raw so the JSON arrives as real arrays/objects, not strings.
+            var events = @Html.Raw(eventsJson);
+            var resources = @Html.Raw(resourcesJson);
+
+            // Build resource filter dropdown
+            try {
+                var sel = document.getElementById('filterResource');
+                if (Array.isArray(resources)) {
+                    resources.forEach(function (r) {
+                        var opt = document.createElement('option');
+                        var id = (r.id || r.resourceId || r.title || '').toString();
+                        opt.value = id;
+                        opt.textContent = (r.title || r.name || r.id || '').toString();
+                        sel.appendChild(opt);
+                    });
+                }
+            } catch (e) { }
+
+            // Initialize FullCalendar
+            var calendar = new FullCalendar.Calendar(document.getElementById('calendar'), {
+                initialView: 'dayGridMonth',
+                headerToolbar: {
+                    left: 'prev,next today',
+                    center: 'title',
+                    right: 'dayGridMonth,timeGridWeek,listMonth'
+                },
+
+                // Event source from server
+                events: events,
+
+                // UX Tweaks
+                nowIndicator: true,
+                dayMaxEvents: true,
+                eventTimeFormat: { hour: 'numeric', minute: '2-digit', meridiem: 'short' },
+
+                // Click handler to show event details in a modal
+                eventClick: function (info) {
+                    document.getElementById('eventTitle').textContent = info.event.title || '(no title)';
+                    document.getElementById('eventTime').textContent = formatRange(info.event.start, info.event.end);
+                    document.getElementById('eventLocation').textContent = info.event.extendedProps.location || '—';
+                    document.getElementById('eventDescription').textContent = info.event.extendedProps.description || '—';
+                    openModal('eventModal');
+                }
+            });
+            calendar.render();
+
+            // Controls
+
+            // Show/hide weekends dynamically
+            document.getElementById('showWeekends').addEventListener('change', function () {
+                calendar.setOption('weekends', this.checked);
+            });
+
+            // Show/hide weekends dynamically
+            document.getElementById('searchBox').addEventListener('input', function () {
+                var q = this.value.toLowerCase();
+                calendar.getEvents().forEach(function (ev) {
+                    var hay = ((ev.title || '') + ' ' + (ev.extendedProps.description || '')).toLowerCase();
+                    ev.setProp('display', !q || hay.indexOf(q) !== -1 ? 'auto' : 'none');
+                });
+            });
+
+            // Filter by resource/location using extendedProps
+            document.getElementById('filterResource').addEventListener('change', function () {
+                var target = this.value;
+                calendar.getEvents().forEach(function (ev) {
+                    var rid = ev.extendedProps.resourceId || ev.extendedProps.location || '';
+                    ev.setProp('display', !target || String(rid) === String(target) ? 'auto' : 'none');
+                });
+            });
+
+            // ---- Upcoming Events Panel ----
+            function renderUpcoming() {
+                var list = document.getElementById('upcomingEvents');
+                if (!list) return;
+
+                // Sort by start date, take next 5 upcoming
+                var upcoming = events
+                    .map(ev => {
+                        return {
+                            title: ev.title,
+                            start: new Date(ev.start),
+                            location: ev.extendedProps?.location || '',
+                            id: ev.id
+                        };
+                    })
+                    .filter(ev => ev.start >= new Date()) // only future
+                    .sort((a, b) => a.start - b.start)
+                    .slice(0, 5);
+
+                list.innerHTML = '';
+                if (upcoming.length === 0) {
+                    list.innerHTML = '<li class="list-group-item text-muted">No upcoming events</li>';
+                    return;
+                }
+
+                // Render items
+                upcoming.forEach(ev => {
+                    var li = document.createElement('li');
+                    li.className = 'list-group-item d-flex justify-content-between align-items-center';
+                    li.innerHTML = `
+                        <div>
+                            <strong>${ev.title}</strong><br>
+                            <small>${ev.start.toLocaleString()} ${ev.location ? ' @@ ' + ev.location : ''}</small>
+                        </div>
+                        <a class="btn btn-sm btn-outline-primary" href="/Event/Details/${ev.id}">View</a>
+                    `;
+                    list.appendChild(li);
+                });
+            }
+            renderUpcoming();
+
+            // ---- Modal helpers ----
+            const modalInstances = {};
+            function openModal(id) {
+                const modalEl = document.getElementById(id);
+                if (window.bootstrap && bootstrap.Modal) {
+                    if (!modalInstances[id]) {
+                        modalInstances[id] = new bootstrap.Modal(modalEl);
+                    }
+                    modalInstances[id].show();
+                } else {
+                    modalEl.style.display = 'block';
+                }
+            }
+
+            // ----- Date range formatter for event details -----
+            function formatRange(start, end) {
+                var s = FullCalendar.formatDate(start, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', meridiem: 'short' });
+                if (!end) return s;
+                var same = start.toDateString() === end.toDateString();
+                var e = FullCalendar.formatDate(end, same ? { hour: 'numeric', minute: '2-digit', meridiem: 'short' }
+                    : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', meridiem: 'short' });
+                return s + ' – ' + e;
+            }
+        })();
+    </script>
+}
